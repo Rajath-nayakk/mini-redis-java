@@ -130,4 +130,30 @@ public interface StorageEngine {
     List<String> hvals(String key);
     long hlen(String key);
     long hincrby(String key, String field, long increment);
+
+    // Sorted Set operations
+    default long zadd(String key, Map<String, Double> scoreMembers, boolean nx, boolean xx, boolean ch) {
+        throw new UnsupportedOperationException("zadd not implemented");
+    }
+    default long zrem(String key, List<String> members) {
+        throw new UnsupportedOperationException("zrem not implemented");
+    }
+    default Double zscore(String key, String member) {
+        throw new UnsupportedOperationException("zscore not implemented");
+    }
+    default long zcard(String key) {
+        throw new UnsupportedOperationException("zcard not implemented");
+    }
+    default List<SortedSetValue.Entry> zrange(String key, long start, long stop, boolean reverse) {
+        throw new UnsupportedOperationException("zrange not implemented");
+    }
+    default long zcount(String key, double min, double max) {
+        throw new UnsupportedOperationException("zcount not implemented");
+    }
+    default double zincrby(String key, double increment, String member) {
+        throw new UnsupportedOperationException("zincrby not implemented");
+    }
+    default List<SortedSetValue.Entry> zentries(String key) {
+        throw new UnsupportedOperationException("zentries not implemented");
+    }
 }

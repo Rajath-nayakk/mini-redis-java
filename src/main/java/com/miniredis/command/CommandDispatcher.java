@@ -231,6 +231,16 @@ public class CommandDispatcher {
                 case "HLEN" -> handleHlen(args);
                 case "HINCRBY" -> handleHincrby(args);
 
+                // Sorted Sets
+                case "ZADD" -> handleZadd(args);
+                case "ZREM" -> handleZrem(args);
+                case "ZSCORE" -> handleZscore(args);
+                case "ZCARD" -> handleZcard(args);
+                case "ZRANGE" -> handleZrange(args, false);
+                case "ZREVRANGE" -> handleZrange(args, true);
+                case "ZCOUNT" -> handleZcount(args);
+                case "ZINCRBY" -> handleZincrby(args);
+
                 default -> RespValue.error("ERR unknown command '" + originalCommandName + "'");
             };
 
@@ -261,7 +271,8 @@ public class CommandDispatcher {
                  "EXPIRE", "PEXPIRE", "EXPIREAT", "PEXPIREAT", "PERSIST",
                  "LPUSH", "RPUSH", "LPOP", "RPOP", "LSET", "LTRIM",
                  "SADD", "SREM",
-                 "HSET", "HDEL", "HINCRBY" -> true;
+                 "HSET", "HDEL", "HINCRBY",
+                 "ZADD", "ZREM", "ZINCRBY" -> true;
             default -> false;
         };
     }
@@ -1005,5 +1016,149 @@ public class CommandDispatcher {
         } catch (NumberFormatException e) {
             return RespValue.error("ERR value is not an integer or out of range");
         }
+    }
+
+    private RespValue handleZadd(List<String> args) {
+        if (args.size() < 3) {
+            return RespValue.error("ERR wrong number of arguments for 'zadd' command");
+        }
+        String key = args.get(0);
+        boolean nx = false;
+        boolean xx = false;
+        boolean ch = false;
+        int idx = 1;
+        while (idx < args.size()) {
+            String opt = args.get(idx).toUpperCase(Locale.ROOT);
+            if ("NX".equals(opt)) {
+                nx = true;
+                idx++;
+            } else if ("XX".equals(opt)) {
+                xx = true;
+                idx++;
+            } else if ("CH".equals(opt)) {
+                ch = true;
+                idx++;
+            } else {
+                break;
+            }
+        }
+        int remaining = args.size() - idx;
+        if (remaining < 2 || remaining % 2 != 0) {
+            return RespValue.error("ERR syntax error");
+        }
+        Map<String, Double> entries = new LinkedHashMap<>();
+        for (int i = idx; i < args.size(); i += 2) {
+            double score;
+            try {
+                score = parseScore(args.get(i), false);
+            } catch (IllegalArgumentException e) {
+                return RespValue.error("ERR value is not a valid float");
+            }
+            entries.put(args.get(i + 1), score);
+        }
+        return RespValue.integer(engine.zadd(key, entries, nx, xx, ch));
+    }
+
+    private RespValue handleZrem(List<String> args) {
+        if (args.size() < 2) {
+            return RespValue.error("ERR wrong number of arguments for 'zrem' command");
+        }
+        return RespValue.integer(engine.zrem(args.get(0), args.subList(1, args.size())));
+    }
+
+    private RespValue handleZscore(List<String> args) {
+        if (args.size() != 2) {
+            return RespValue.error("ERR wrong number of arguments for 'zscore' command");
+        }
+        Double score = engine.zscore(args.get(0), args.get(1));
+        return score == null ? RespValue.nullBulkString() : RespValue.bulkString(formatScore(score));
+    }
+
+    private RespValue handleZcard(List<String> args) {
+        if (args.size() != 1) {
+            return RespValue.error("ERR wrong number of arguments for 'zcard' command");
+        }
+        return RespValue.integer(engine.zcard(args.get(0)));
+    }
+
+    private RespValue handleZrange(List<String> args, boolean reverse) {
+        String cmdName = reverse ? "zrevrange" : "zrange";
+        if (args.size() != 3 && args.size() != 4) {
+            return RespValue.error("ERR wrong number of arguments for '" + cmdName + "' command");
+        }
+        boolean withScores = false;
+        if (args.size() == 4) {
+            if ("WITHSCORES".equalsIgnoreCase(args.get(3))) {
+                withScores = true;
+            } else {
+                return RespValue.error("ERR syntax error");
+            }
+        }
+        long start;
+        long stop;
+        try {
+            start = Long.parseLong(args.get(1));
+            stop = Long.parseLong(args.get(2));
+        } catch (NumberFormatException e) {
+            return RespValue.error("ERR value is not an integer or out of range");
+        }
+        List<SortedSetValue.Entry> entries = engine.zrange(args.get(0), start, stop, reverse);
+        List<RespValue> elements = new ArrayList<>(withScores ? entries.size() * 2 : entries.size());
+        for (SortedSetValue.Entry entry : entries) {
+            elements.add(RespValue.bulkString(entry.member()));
+            if (withScores) {
+                elements.add(RespValue.bulkString(formatScore(entry.score())));
+            }
+        }
+        return RespValue.array(elements);
+    }
+
+    private RespValue handleZcount(List<String> args) {
+        if (args.size() != 3) {
+            return RespValue.error("ERR wrong number of arguments for 'zcount' command");
+        }
+        double min;
+        double max;
+        try {
+            min = parseScore(args.get(1), true);
+            max = parseScore(args.get(2), true);
+        } catch (IllegalArgumentException e) {
+            return RespValue.error("ERR min or max is not a float");
+        }
+        return RespValue.integer(engine.zcount(args.get(0), min, max));
+    }
+
+    private RespValue handleZincrby(List<String> args) {
+        if (args.size() != 3) {
+            return RespValue.error("ERR wrong number of arguments for 'zincrby' command");
+        }
+        double increment;
+        try {
+            increment = parseScore(args.get(1), false);
+        } catch (IllegalArgumentException e) {
+            return RespValue.error("ERR value is not a valid float");
+        }
+        double updated = engine.zincrby(args.get(0), increment, args.get(2));
+        return RespValue.bulkString(formatScore(updated));
+    }
+
+    private static double parseScore(String token, boolean allowInfinity) {
+        String lower = token.toLowerCase(Locale.ROOT);
+        if (allowInfinity) {
+            if ("-inf".equals(lower)) return Double.NEGATIVE_INFINITY;
+            if ("+inf".equals(lower) || "inf".equals(lower)) return Double.POSITIVE_INFINITY;
+        }
+        double val = Double.parseDouble(token);
+        if (Double.isNaN(val) || (!allowInfinity && Double.isInfinite(val))) {
+            throw new IllegalArgumentException("Invalid score");
+        }
+        return val;
+    }
+
+    private static String formatScore(double score) {
+        if (score == Math.rint(score) && Math.abs(score) <= Long.MAX_VALUE / 2.0) {
+            return Long.toString((long) score);
+        }
+        return Double.toString(score);
     }
 }
