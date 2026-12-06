@@ -272,4 +272,56 @@ class CommandDispatcherTest {
         assertEquals(4, ((RespValue.RespArray) dispatcher.dispatch(cmd("HGETALL", "hh"))).elements().size());
         assertEquals(1L, ((RespValue.RespInteger) dispatcher.dispatch(cmd("HDEL", "hh", "f1"))).value());
     }
+
+    @Test
+    void testSetOptionsNxXxExPxGetKeepTtl() {
+        // NX sets when missing, rejects when present
+        assertEquals("OK", ((RespValue.RespSimpleString) dispatcher.dispatch(cmd("SET", "lock", "owner1", "NX", "EX", "60"))).value());
+        assertTrue(((RespValue.RespBulkString) dispatcher.dispatch(cmd("SET", "lock", "owner2", "NX"))).isNull());
+        assertEquals("owner1", ((RespValue.RespBulkString) dispatcher.dispatch(cmd("GET", "lock"))).asUtf8String());
+        assertTrue(((RespValue.RespInteger) dispatcher.dispatch(cmd("TTL", "lock"))).value() > 0);
+
+        // XX + GET + KEEPTTL updates existing key, returns old value, and keeps TTL
+        RespValue prev = dispatcher.dispatch(cmd("SET", "lock", "owner3", "XX", "GET", "KEEPTTL"));
+        assertEquals("owner1", ((RespValue.RespBulkString) prev).asUtf8String());
+        assertEquals("owner3", ((RespValue.RespBulkString) dispatcher.dispatch(cmd("GET", "lock"))).asUtf8String());
+        assertTrue(((RespValue.RespInteger) dispatcher.dispatch(cmd("TTL", "lock"))).value() > 0);
+
+        // XX on missing key returns null bulk string
+        assertTrue(((RespValue.RespBulkString) dispatcher.dispatch(cmd("SET", "absent", "v", "XX"))).isNull());
+
+        // Invalid syntax / conflicting options
+        assertEquals(RespType.ERROR, dispatcher.dispatch(cmd("SET", "k", "v", "NX", "XX")).getType());
+        assertEquals(RespType.ERROR, dispatcher.dispatch(cmd("SET", "k", "v", "EX", "0")).getType());
+        assertEquals(RespType.ERROR, dispatcher.dispatch(cmd("SET", "k", "v", "EX", "10", "PX", "1000")).getType());
+    }
+
+    @Test
+    void testMsetnxRenameUnlinkAndScanCommands() {
+        assertEquals(1L, ((RespValue.RespInteger) dispatcher.dispatch(cmd("MSETNX", "k1", "v1", "k2", "v2"))).value());
+        assertEquals(0L, ((RespValue.RespInteger) dispatcher.dispatch(cmd("MSETNX", "k2", "new", "k3", "v3"))).value());
+        assertTrue(((RespValue.RespBulkString) dispatcher.dispatch(cmd("GET", "k3"))).isNull());
+
+        dispatcher.dispatch(cmd("EXPIRE", "k1", "120"));
+        assertEquals("OK", ((RespValue.RespSimpleString) dispatcher.dispatch(cmd("RENAME", "k1", "k1_renamed"))).value());
+        assertEquals("v1", ((RespValue.RespBulkString) dispatcher.dispatch(cmd("GET", "k1_renamed"))).asUtf8String());
+        assertTrue(((RespValue.RespInteger) dispatcher.dispatch(cmd("TTL", "k1_renamed"))).value() > 0);
+
+        assertEquals(0L, ((RespValue.RespInteger) dispatcher.dispatch(cmd("RENAMENX", "k1_renamed", "k2"))).value());
+        assertEquals(1L, ((RespValue.RespInteger) dispatcher.dispatch(cmd("RENAMENX", "k1_renamed", "k1_final"))).value());
+
+        // SCAN pagination with MATCH and COUNT
+        RespValue scanPage1 = dispatcher.dispatch(cmd("SCAN", "0", "MATCH", "k*", "COUNT", "1"));
+        List<RespValue> page1Parts = ((RespValue.RespArray) scanPage1).elements();
+        String nextCursor = ((RespValue.RespBulkString) page1Parts.get(0)).asUtf8String();
+        assertEquals("1", nextCursor);
+        assertEquals(1, ((RespValue.RespArray) page1Parts.get(1)).elements().size());
+
+        RespValue scanPage2 = dispatcher.dispatch(cmd("SCAN", nextCursor, "MATCH", "k*", "COUNT", "10"));
+        List<RespValue> page2Parts = ((RespValue.RespArray) scanPage2).elements();
+        assertEquals("0", ((RespValue.RespBulkString) page2Parts.get(0)).asUtf8String());
+        assertEquals(1, ((RespValue.RespArray) page2Parts.get(1)).elements().size());
+
+        assertEquals(2L, ((RespValue.RespInteger) dispatcher.dispatch(cmd("UNLINK", "k1_final", "k2", "missing"))).value());
+    }
 }

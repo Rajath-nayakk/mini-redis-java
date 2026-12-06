@@ -132,4 +132,21 @@ class AofManagerTest {
         assertEquals("new", replayEngine.get("k"));
         assertEquals("init", replayEngine.get("k2"));
     }
+
+    @Test
+    void testReplaySetOptionsMsetnxAndRename() throws IOException {
+        aof.logCommand(RespValue.array(List.of(RespValue.bulkString("SET"), RespValue.bulkString("token"), RespValue.bulkString("abc"), RespValue.bulkString("EX"), RespValue.bulkString("90"))));
+        aof.logCommand(RespValue.array(List.of(RespValue.bulkString("MSETNX"), RespValue.bulkString("a"), RespValue.bulkString("1"), RespValue.bulkString("b"), RespValue.bulkString("2"))));
+        aof.logCommand(RespValue.array(List.of(RespValue.bulkString("RENAME"), RespValue.bulkString("a"), RespValue.bulkString("a2"))));
+
+        StorageEngine replayEngine = new ConcurrentStorageEngine();
+        int count = aof.replay(replayEngine);
+
+        assertEquals(3, count);
+        assertEquals("abc", replayEngine.get("token"));
+        assertTrue(replayEngine.ttl("token") > 0);
+        assertNull(replayEngine.get("a"));
+        assertEquals("1", replayEngine.get("a2"));
+        assertEquals("2", replayEngine.get("b"));
+    }
 }

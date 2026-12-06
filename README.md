@@ -21,8 +21,8 @@ MiniRedis is an educational, production-grade in-memory database built from scra
 
 | Category | Commands |
 |---|---|
-| **Server & Connection** | `PING`, `ECHO`, `AUTH`, `INFO`, `DBSIZE`, `FLUSHDB`, `TYPE`, `KEYS` |
-| **Strings & Numerics** | `SET`, `GET`, `GETSET`, `APPEND`, `STRLEN`, `INCR`, `INCRBY`, `DECR`, `DECRBY`, `MGET`, `MSET` |
+| **Server & Connection** | `PING`, `ECHO`, `AUTH`, `INFO`, `QUIT`, `DBSIZE`, `FLUSHDB`, `TYPE`, `KEYS`, `SCAN`, `RENAME`, `RENAMENX`, `DEL`, `UNLINK`, `EXISTS` |
+| **Strings & Numerics** | `SET` (`NX`, `XX`, `EX`, `PX`, `GET`, `KEEPTTL`), `GET`, `GETSET`, `APPEND`, `STRLEN`, `INCR`, `INCRBY`, `DECR`, `DECRBY`, `MGET`, `MSET`, `MSETNX` |
 | **Key Expiration (TTL)** | `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `TTL`, `PTTL`, `PERSIST`, `SETEX`, `PSETEX` |
 | **Lists** | `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LLEN`, `LRANGE`, `LINDEX`, `LSET`, `LTRIM` |
 | **Sets** | `SADD`, `SREM`, `SISMEMBER`, `SMEMBERS`, `SCARD`, `SINTER`, `SUNION`, `SDIFF` |
