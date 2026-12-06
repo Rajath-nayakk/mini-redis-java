@@ -1052,6 +1052,160 @@ public class ConcurrentStorageEngine implements StorageEngine {
         return result[0];
     }
 
+    // ==========================================
+    // Sorted Set Operations
+    // ==========================================
+
+    @Override
+    public long zadd(String key, Map<String, Double> scoreMembers, boolean nx, boolean xx, boolean ch) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        Objects.requireNonNull(scoreMembers, "Score-members map cannot be null");
+        if (nx && xx) {
+            throw new IllegalArgumentException("ERR XX and NX options at the same time are not compatible");
+        }
+        checkExpiration(key);
+        final long[] result = new long[1];
+        store.compute(key, (k, old) -> {
+            SortedSetValue zset;
+            if (old == null) {
+                if (xx) {
+                    result[0] = 0;
+                    return null;
+                }
+                zset = new SortedSetValue();
+            } else if (old instanceof SortedSetValue existing) {
+                zset = existing;
+            } else {
+                throw new WrongTypeException();
+            }
+            result[0] = zset.zadd(scoreMembers, nx, xx, ch);
+            return zset.isEmpty() ? null : zset;
+        });
+        return result[0];
+    }
+
+    @Override
+    public long zrem(String key, List<String> members) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        Objects.requireNonNull(members, "Members cannot be null");
+        checkExpiration(key);
+        final long[] removed = new long[1];
+        store.computeIfPresent(key, (k, old) -> {
+            if (!(old instanceof SortedSetValue zset)) {
+                throw new WrongTypeException();
+            }
+            removed[0] = zset.zrem(members);
+            if (zset.isEmpty()) {
+                expires.remove(k);
+                return null;
+            }
+            return zset;
+        });
+        return removed[0];
+    }
+
+    @Override
+    public Double zscore(String key, String member) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        Objects.requireNonNull(member, "Member cannot be null");
+        if (isExpired(key)) {
+            return null;
+        }
+        RedisValue val = store.get(key);
+        if (val == null) {
+            return null;
+        }
+        if (!(val instanceof SortedSetValue zset)) {
+            throw new WrongTypeException();
+        }
+        return zset.zscore(member);
+    }
+
+    @Override
+    public long zcard(String key) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        if (isExpired(key)) {
+            return 0;
+        }
+        RedisValue val = store.get(key);
+        if (val == null) {
+            return 0;
+        }
+        if (!(val instanceof SortedSetValue zset)) {
+            throw new WrongTypeException();
+        }
+        return zset.zcard();
+    }
+
+    @Override
+    public List<SortedSetValue.Entry> zrange(String key, long start, long stop, boolean reverse) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        if (isExpired(key)) {
+            return Collections.emptyList();
+        }
+        RedisValue val = store.get(key);
+        if (val == null) {
+            return Collections.emptyList();
+        }
+        if (!(val instanceof SortedSetValue zset)) {
+            throw new WrongTypeException();
+        }
+        return zset.zrange(start, stop, reverse);
+    }
+
+    @Override
+    public long zcount(String key, double min, double max) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        if (isExpired(key)) {
+            return 0;
+        }
+        RedisValue val = store.get(key);
+        if (val == null) {
+            return 0;
+        }
+        if (!(val instanceof SortedSetValue zset)) {
+            throw new WrongTypeException();
+        }
+        return zset.zcount(min, max);
+    }
+
+    @Override
+    public double zincrby(String key, double increment, String member) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        Objects.requireNonNull(member, "Member cannot be null");
+        checkExpiration(key);
+        final double[] updated = new double[1];
+        store.compute(key, (k, old) -> {
+            SortedSetValue zset;
+            if (old == null) {
+                zset = new SortedSetValue();
+            } else if (old instanceof SortedSetValue existing) {
+                zset = existing;
+            } else {
+                throw new WrongTypeException();
+            }
+            updated[0] = zset.zincrby(increment, member);
+            return zset;
+        });
+        return updated[0];
+    }
+
+    @Override
+    public List<SortedSetValue.Entry> zentries(String key) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        if (isExpired(key)) {
+            return Collections.emptyList();
+        }
+        RedisValue val = store.get(key);
+        if (val == null) {
+            return Collections.emptyList();
+        }
+        if (!(val instanceof SortedSetValue zset)) {
+            throw new WrongTypeException();
+        }
+        return zset.entries();
+    }
+
     private Pattern globToRegex(String glob) {
         StringBuilder sb = new StringBuilder("^");
         int i = 0;

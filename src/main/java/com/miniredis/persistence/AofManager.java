@@ -226,6 +226,30 @@ public class AofManager implements Closeable {
                 }
                 case "HDEL" -> { if (args.size() >= 2) engine.hdel(args.get(0), args.subList(1, args.size())); }
                 case "HINCRBY" -> { if (args.size() >= 3) engine.hincrby(args.get(0), args.get(1), Long.parseLong(args.get(2))); }
+                case "ZADD" -> {
+                    if (args.size() >= 3) {
+                        boolean nx = false;
+                        boolean xx = false;
+                        boolean ch = false;
+                        int idx = 1;
+                        while (idx < args.size()) {
+                            String opt = args.get(idx).toUpperCase(Locale.ROOT);
+                            if ("NX".equals(opt)) { nx = true; idx++; }
+                            else if ("XX".equals(opt)) { xx = true; idx++; }
+                            else if ("CH".equals(opt)) { ch = true; idx++; }
+                            else break;
+                        }
+                        Map<String, Double> entries = new LinkedHashMap<>();
+                        for (int i = idx; i + 1 < args.size(); i += 2) {
+                            entries.put(args.get(i + 1), Double.parseDouble(args.get(i)));
+                        }
+                        if (!entries.isEmpty()) {
+                            engine.zadd(args.get(0), entries, nx, xx, ch);
+                        }
+                    }
+                }
+                case "ZREM" -> { if (args.size() >= 2) engine.zrem(args.get(0), args.subList(1, args.size())); }
+                case "ZINCRBY" -> { if (args.size() >= 3) engine.zincrby(args.get(0), Double.parseDouble(args.get(1)), args.get(2)); }
             }
         } catch (Exception e) {
             System.err.println("Warning: failed to replay command " + cmd + ": " + e.getMessage());
@@ -287,8 +311,21 @@ public class AofManager implements Closeable {
                             writeCommandList(tempChan, cmd);
                         }
                     }
-                    case ZSET, NONE -> {
-                        // ZSET not yet supported; NONE represents nonexistent/expired key
+                    case ZSET -> {
+                        List<com.miniredis.storage.SortedSetValue.Entry> entries = engine.zentries(key);
+                        if (!entries.isEmpty()) {
+                            List<String> cmd = new ArrayList<>();
+                            cmd.add("ZADD");
+                            cmd.add(key);
+                            for (var entry : entries) {
+                                cmd.add(Double.toString(entry.score()));
+                                cmd.add(entry.member());
+                            }
+                            writeCommandList(tempChan, cmd);
+                        }
+                    }
+                    case NONE -> {
+                        // NONE represents nonexistent/expired key
                     }
                 }
 
