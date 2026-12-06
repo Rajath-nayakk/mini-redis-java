@@ -10,8 +10,39 @@ import java.util.Set;
  */
 public interface StorageEngine {
 
+    enum SetCondition {
+        NONE,
+        NX,
+        XX
+    }
+
+    record SetResult(boolean applied, String previousValue) {}
+
+    record ScanResult(long nextCursor, List<String> keys) {}
+
     // String operations
     void set(String key, String value);
+    default SetResult setWithOptions(String key, String value, SetCondition condition, Long ttlMillis, boolean keepTtl, boolean returnPrevious) {
+        if (condition == SetCondition.NX && exists(key)) {
+            return new SetResult(false, returnPrevious ? get(key) : null);
+        }
+        if (condition == SetCondition.XX && !exists(key)) {
+            return new SetResult(false, null);
+        }
+        String prev = returnPrevious ? get(key) : null;
+        if (ttlMillis != null) {
+            psetex(key, ttlMillis, value);
+        } else if (keepTtl) {
+            long existingPttl = pttl(key);
+            set(key, value);
+            if (existingPttl > 0) {
+                pexpire(key, existingPttl);
+            }
+        } else {
+            set(key, value);
+        }
+        return new SetResult(true, prev);
+    }
     String get(String key);
     String getSet(String key, String value);
     int append(String key, String value);
@@ -22,12 +53,30 @@ public interface StorageEngine {
     long decrBy(String key, long delta);
     List<String> mget(List<String> keys);
     void mset(Map<String, String> entries);
+    default boolean msetnx(Map<String, String> entries) {
+        for (String k : entries.keySet()) {
+            if (exists(k)) {
+                return false;
+            }
+        }
+        mset(entries);
+        return true;
+    }
 
     // Key management
     boolean exists(String key);
     int exists(List<String> keys);
     boolean del(String key);
     int del(List<String> keys);
+    default void rename(String key, String newKey) {
+        throw new UnsupportedOperationException("rename not implemented");
+    }
+    default boolean renamenx(String key, String newKey) {
+        throw new UnsupportedOperationException("renamenx not implemented");
+    }
+    default ScanResult scan(long cursor, String matchPattern, int count) {
+        throw new UnsupportedOperationException("scan not implemented");
+    }
     RedisType type(String key);
     Set<String> keys(String globPattern);
     long dbsize();

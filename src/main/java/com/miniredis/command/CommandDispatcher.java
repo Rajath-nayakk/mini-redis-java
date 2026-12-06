@@ -174,10 +174,14 @@ public class CommandDispatcher {
                 case "DECRBY" -> handleDecrBy(args);
                 case "MGET" -> handleMget(args);
                 case "MSET" -> handleMset(args);
+                case "MSETNX" -> handleMsetnx(args);
 
                 // Keys & DB
-                case "DEL" -> handleDel(args);
+                case "DEL", "UNLINK" -> handleDel(args);
                 case "EXISTS" -> handleExists(args);
+                case "RENAME" -> handleRename(args);
+                case "RENAMENX" -> handleRenamenx(args);
+                case "SCAN" -> handleScan(args);
                 case "DBSIZE" -> handleDbsize(args);
                 case "FLUSHDB" -> handleFlushdb(args);
                 case "TYPE" -> handleType(args);
@@ -253,7 +257,8 @@ public class CommandDispatcher {
     private boolean isMutatingCommand(String cmd) {
         return switch (cmd) {
             case "SET", "SETEX", "PSETEX", "GETSET", "APPEND", "INCR", "INCRBY", "DECR", "DECRBY",
-                 "DEL", "MSET", "FLUSHDB", "EXPIRE", "PEXPIRE", "EXPIREAT", "PEXPIREAT", "PERSIST",
+                 "DEL", "UNLINK", "MSET", "MSETNX", "RENAME", "RENAMENX", "FLUSHDB",
+                 "EXPIRE", "PEXPIRE", "EXPIREAT", "PEXPIREAT", "PERSIST",
                  "LPUSH", "RPUSH", "LPOP", "RPOP", "LSET", "LTRIM",
                  "SADD", "SREM",
                  "HSET", "HDEL", "HINCRBY" -> true;
@@ -322,11 +327,80 @@ public class CommandDispatcher {
     }
 
     private RespValue handleSet(List<String> args) {
-        if (args.size() != 2) {
+        if (args.size() < 2) {
             return RespValue.error("ERR wrong number of arguments for 'set' command");
         }
-        engine.set(args.get(0), args.get(1));
-        return RespValue.ok();
+        String key = args.get(0);
+        String value = args.get(1);
+        if (args.size() == 2) {
+            engine.set(key, value);
+            return RespValue.ok();
+        }
+
+        StorageEngine.SetCondition condition = StorageEngine.SetCondition.NONE;
+        Long ttlMillis = null;
+        boolean keepTtl = false;
+        boolean returnPrevious = false;
+        boolean hasExpirationOption = false;
+
+        for (int i = 2; i < args.size(); i++) {
+            String opt = args.get(i).toUpperCase(Locale.ROOT);
+            switch (opt) {
+                case "NX" -> {
+                    if (condition == StorageEngine.SetCondition.XX) {
+                        return RespValue.error("ERR syntax error");
+                    }
+                    condition = StorageEngine.SetCondition.NX;
+                }
+                case "XX" -> {
+                    if (condition == StorageEngine.SetCondition.NX) {
+                        return RespValue.error("ERR syntax error");
+                    }
+                    condition = StorageEngine.SetCondition.XX;
+                }
+                case "GET" -> returnPrevious = true;
+                case "KEEPTTL" -> {
+                    if (hasExpirationOption) {
+                        return RespValue.error("ERR syntax error");
+                    }
+                    hasExpirationOption = true;
+                    keepTtl = true;
+                }
+                case "EX", "PX" -> {
+                    if (hasExpirationOption || i + 1 >= args.size()) {
+                        return RespValue.error("ERR syntax error");
+                    }
+                    hasExpirationOption = true;
+                    long amount;
+                    try {
+                        amount = Long.parseLong(args.get(++i));
+                    } catch (NumberFormatException e) {
+                        return RespValue.error("ERR value is not an integer or out of range");
+                    }
+                    if (amount <= 0) {
+                        return RespValue.error("ERR invalid expire time in 'set' command");
+                    }
+                    if ("EX".equals(opt)) {
+                        try {
+                            ttlMillis = Math.multiplyExact(amount, 1000L);
+                        } catch (ArithmeticException e) {
+                            ttlMillis = Long.MAX_VALUE;
+                        }
+                    } else {
+                        ttlMillis = amount;
+                    }
+                }
+                default -> {
+                    return RespValue.error("ERR syntax error");
+                }
+            }
+        }
+
+        StorageEngine.SetResult result = engine.setWithOptions(key, value, condition, ttlMillis, keepTtl, returnPrevious);
+        if (returnPrevious) {
+            return result.previousValue() == null ? RespValue.nullBulkString() : RespValue.bulkString(result.previousValue());
+        }
+        return result.applied() ? RespValue.ok() : RespValue.nullBulkString();
     }
 
     private RespValue handleGet(List<String> args) {
@@ -419,6 +493,83 @@ public class CommandDispatcher {
         }
         engine.mset(entries);
         return RespValue.ok();
+    }
+
+    private RespValue handleMsetnx(List<String> args) {
+        if (args.isEmpty() || args.size() % 2 != 0) {
+            return RespValue.error("ERR wrong number of arguments for 'msetnx' command");
+        }
+        Map<String, String> entries = new LinkedHashMap<>();
+        for (int i = 0; i < args.size(); i += 2) {
+            entries.put(args.get(i), args.get(i + 1));
+        }
+        return RespValue.integer(engine.msetnx(entries) ? 1 : 0);
+    }
+
+    private RespValue handleRename(List<String> args) {
+        if (args.size() != 2) {
+            return RespValue.error("ERR wrong number of arguments for 'rename' command");
+        }
+        engine.rename(args.get(0), args.get(1));
+        return RespValue.ok();
+    }
+
+    private RespValue handleRenamenx(List<String> args) {
+        if (args.size() != 2) {
+            return RespValue.error("ERR wrong number of arguments for 'renamenx' command");
+        }
+        return RespValue.integer(engine.renamenx(args.get(0), args.get(1)) ? 1 : 0);
+    }
+
+    private RespValue handleScan(List<String> args) {
+        if (args.isEmpty()) {
+            return RespValue.error("ERR wrong number of arguments for 'scan' command");
+        }
+        long cursor;
+        try {
+            cursor = Long.parseLong(args.get(0));
+            if (cursor < 0) {
+                return RespValue.error("ERR invalid cursor");
+            }
+        } catch (NumberFormatException e) {
+            return RespValue.error("ERR invalid cursor");
+        }
+
+        String matchPattern = null;
+        int count = 10;
+        for (int i = 1; i < args.size(); i++) {
+            String opt = args.get(i).toUpperCase(Locale.ROOT);
+            if ("MATCH".equals(opt)) {
+                if (i + 1 >= args.size()) {
+                    return RespValue.error("ERR syntax error");
+                }
+                matchPattern = args.get(++i);
+            } else if ("COUNT".equals(opt)) {
+                if (i + 1 >= args.size()) {
+                    return RespValue.error("ERR syntax error");
+                }
+                try {
+                    count = Integer.parseInt(args.get(++i));
+                    if (count <= 0) {
+                        return RespValue.error("ERR syntax error");
+                    }
+                } catch (NumberFormatException e) {
+                    return RespValue.error("ERR value is not an integer or out of range");
+                }
+            } else {
+                return RespValue.error("ERR syntax error");
+            }
+        }
+
+        StorageEngine.ScanResult scanResult = engine.scan(cursor, matchPattern, count);
+        List<RespValue> keyItems = new ArrayList<>(scanResult.keys().size());
+        for (String k : scanResult.keys()) {
+            keyItems.add(RespValue.bulkString(k));
+        }
+        return RespValue.array(List.of(
+                RespValue.bulkString(Long.toString(scanResult.nextCursor())),
+                RespValue.array(keyItems)
+        ));
     }
 
     private RespValue handleDel(List<String> args) {

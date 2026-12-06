@@ -67,6 +67,64 @@ public class ConcurrentStorageEngine implements StorageEngine {
     }
 
     @Override
+    public SetResult setWithOptions(
+            String key,
+            String value,
+            SetCondition condition,
+            Long ttlMillis,
+            boolean keepTtl,
+            boolean returnPrevious
+    ) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        Objects.requireNonNull(value, "Value cannot be null");
+        Objects.requireNonNull(condition, "SetCondition cannot be null");
+        if (ttlMillis != null && ttlMillis <= 0) {
+            throw new IllegalArgumentException("ERR invalid expire time in 'set' command");
+        }
+        checkExpiration(key);
+
+        final boolean[] applied = new boolean[1];
+        final String[] previous = new String[1];
+
+        store.compute(key, (k, oldVal) -> {
+            if (returnPrevious && oldVal != null) {
+                if (!(oldVal instanceof StringValue strOld)) {
+                    throw new WrongTypeException();
+                }
+                previous[0] = strOld.getValue();
+            }
+
+            if (condition == SetCondition.NX && oldVal != null) {
+                applied[0] = false;
+                return oldVal;
+            }
+            if (condition == SetCondition.XX && oldVal == null) {
+                applied[0] = false;
+                return null;
+            }
+
+            applied[0] = true;
+            return new StringValue(value);
+        });
+
+        if (applied[0]) {
+            if (ttlMillis != null) {
+                long expireAt;
+                try {
+                    expireAt = Math.addExact(clock.millis(), ttlMillis);
+                } catch (ArithmeticException e) {
+                    expireAt = Long.MAX_VALUE;
+                }
+                expires.put(key, expireAt);
+            } else if (!keepTtl) {
+                expires.remove(key);
+            }
+        }
+
+        return new SetResult(applied[0], previous[0]);
+    }
+
+    @Override
     public String get(String key) {
         Objects.requireNonNull(key, "Key cannot be null");
         if (isExpired(key)) {
@@ -203,6 +261,18 @@ public class ConcurrentStorageEngine implements StorageEngine {
         }
     }
 
+    @Override
+    public boolean msetnx(Map<String, String> entries) {
+        Objects.requireNonNull(entries, "Entries cannot be null");
+        for (String key : entries.keySet()) {
+            if (exists(key)) {
+                return false;
+            }
+        }
+        mset(entries);
+        return true;
+    }
+
     // ==========================================
     // Key Management
     // ==========================================
@@ -248,6 +318,68 @@ public class ConcurrentStorageEngine implements StorageEngine {
             }
         }
         return count;
+    }
+
+    @Override
+    public void rename(String key, String newKey) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        Objects.requireNonNull(newKey, "New key cannot be null");
+        if (isExpired(key) || !store.containsKey(key)) {
+            throw new StorageException("ERR no such key");
+        }
+        if (key.equals(newKey)) {
+            return;
+        }
+        RedisValue val = store.remove(key);
+        if (val == null) {
+            throw new StorageException("ERR no such key");
+        }
+        Long expireAt = expires.remove(key);
+        store.put(newKey, val);
+        if (expireAt != null) {
+            expires.put(newKey, expireAt);
+        } else {
+            expires.remove(newKey);
+        }
+    }
+
+    @Override
+    public boolean renamenx(String key, String newKey) {
+        Objects.requireNonNull(key, "Key cannot be null");
+        Objects.requireNonNull(newKey, "New key cannot be null");
+        if (isExpired(key) || !store.containsKey(key)) {
+            throw new StorageException("ERR no such key");
+        }
+        if (key.equals(newKey) || exists(newKey)) {
+            return false;
+        }
+        rename(key, newKey);
+        return true;
+    }
+
+    @Override
+    public ScanResult scan(long cursor, String matchPattern, int count) {
+        if (cursor < 0) {
+            throw new IllegalArgumentException("ERR invalid cursor");
+        }
+        int effectiveCount = count > 0 ? count : 10;
+        Pattern regex = matchPattern != null ? globToRegex(matchPattern) : null;
+
+        List<String> matchingKeys = new ArrayList<>();
+        for (String k : store.keySet()) {
+            if (!isExpired(k) && (regex == null || regex.matcher(k).matches())) {
+                matchingKeys.add(k);
+            }
+        }
+        Collections.sort(matchingKeys);
+
+        if (cursor >= matchingKeys.size()) {
+            return new ScanResult(0L, Collections.emptyList());
+        }
+        int start = (int) cursor;
+        int end = (int) Math.min(matchingKeys.size(), (long) start + effectiveCount);
+        long nextCursor = end >= matchingKeys.size() ? 0L : end;
+        return new ScanResult(nextCursor, new ArrayList<>(matchingKeys.subList(start, end)));
     }
 
     @Override

@@ -135,7 +135,50 @@ public class AofManager implements Closeable {
         try {
             switch (cmd) {
                 case "SET" -> {
-                    if (args.size() >= 2) engine.set(args.get(0), args.get(1));
+                    if (args.size() == 2) {
+                        engine.set(args.get(0), args.get(1));
+                    } else if (args.size() > 2) {
+                        StorageEngine.SetCondition cond = StorageEngine.SetCondition.NONE;
+                        Long ttlMs = null;
+                        boolean keepTtl = false;
+                        for (int i = 2; i < args.size(); i++) {
+                            String opt = args.get(i).toUpperCase(Locale.ROOT);
+                            switch (opt) {
+                                case "NX" -> cond = StorageEngine.SetCondition.NX;
+                                case "XX" -> cond = StorageEngine.SetCondition.XX;
+                                case "KEEPTTL" -> keepTtl = true;
+                                case "EX" -> {
+                                    if (i + 1 < args.size()) {
+                                        ttlMs = Long.parseLong(args.get(++i)) * 1000L;
+                                    }
+                                }
+                                case "PX" -> {
+                                    if (i + 1 < args.size()) {
+                                        ttlMs = Long.parseLong(args.get(++i));
+                                    }
+                                }
+                            }
+                        }
+                        engine.setWithOptions(args.get(0), args.get(1), cond, ttlMs, keepTtl, false);
+                    }
+                }
+                case "MSET" -> {
+                    if (args.size() >= 2 && args.size() % 2 == 0) {
+                        Map<String, String> entries = new LinkedHashMap<>();
+                        for (int i = 0; i < args.size(); i += 2) {
+                            entries.put(args.get(i), args.get(i + 1));
+                        }
+                        engine.mset(entries);
+                    }
+                }
+                case "MSETNX" -> {
+                    if (args.size() >= 2 && args.size() % 2 == 0) {
+                        Map<String, String> entries = new LinkedHashMap<>();
+                        for (int i = 0; i < args.size(); i += 2) {
+                            entries.put(args.get(i), args.get(i + 1));
+                        }
+                        engine.msetnx(entries);
+                    }
                 }
                 case "GETSET" -> {
                     if (args.size() >= 2) engine.getSet(args.get(0), args.get(1));
@@ -146,7 +189,13 @@ public class AofManager implements Closeable {
                 case "PSETEX" -> {
                     if (args.size() >= 3) engine.psetex(args.get(0), Long.parseLong(args.get(1)), args.get(2));
                 }
-                case "DEL" -> engine.del(args);
+                case "DEL", "UNLINK" -> engine.del(args);
+                case "RENAME" -> {
+                    if (args.size() >= 2) engine.rename(args.get(0), args.get(1));
+                }
+                case "RENAMENX" -> {
+                    if (args.size() >= 2) engine.renamenx(args.get(0), args.get(1));
+                }
                 case "INCR" -> { if (!args.isEmpty()) engine.incr(args.get(0)); }
                 case "INCRBY" -> { if (args.size() >= 2) engine.incrBy(args.get(0), Long.parseLong(args.get(1))); }
                 case "DECR" -> { if (!args.isEmpty()) engine.decr(args.get(0)); }
