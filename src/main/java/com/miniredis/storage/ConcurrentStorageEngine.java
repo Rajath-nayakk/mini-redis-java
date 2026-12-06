@@ -86,21 +86,20 @@ public class ConcurrentStorageEngine implements StorageEngine {
     public String getSet(String key, String value) {
         Objects.requireNonNull(key, "Key cannot be null");
         Objects.requireNonNull(value, "Value cannot be null");
-        if (isExpired(key)) {
-            store.remove(key);
-            expires.remove(key);
-        }
-        StringValue newVal = new StringValue(value);
-        RedisValue oldVal = store.put(key, newVal);
+        checkExpiration(key);
+        final String[] previous = new String[1];
+        store.compute(key, (k, oldVal) -> {
+            if (oldVal == null) {
+                previous[0] = null;
+            } else if (oldVal instanceof StringValue stringOldVal) {
+                previous[0] = stringOldVal.getValue();
+            } else {
+                throw new WrongTypeException();
+            }
+            return new StringValue(value);
+        });
         expires.remove(key);
-        if (oldVal == null) {
-            return null;
-        }
-        if (!(oldVal instanceof StringValue stringOldVal)) {
-            store.put(key, oldVal);
-            throw new WrongTypeException();
-        }
-        return stringOldVal.getValue();
+        return previous[0];
     }
 
     @Override
@@ -143,6 +142,20 @@ public class ConcurrentStorageEngine implements StorageEngine {
 
     @Override
     public long incrBy(String key, long delta) {
+        return applyDelta(key, delta, false);
+    }
+
+    @Override
+    public long decr(String key) {
+        return decrBy(key, 1);
+    }
+
+    @Override
+    public long decrBy(String key, long delta) {
+        return applyDelta(key, delta, true);
+    }
+
+    private long applyDelta(String key, long delta, boolean subtract) {
         Objects.requireNonNull(key, "Key cannot be null");
         checkExpiration(key);
         final long[] result = new long[1];
@@ -159,23 +172,13 @@ public class ConcurrentStorageEngine implements StorageEngine {
                 }
             }
             try {
-                result[0] = Math.addExact(currentVal, delta);
+                result[0] = subtract ? Math.subtractExact(currentVal, delta) : Math.addExact(currentVal, delta);
             } catch (ArithmeticException e) {
                 throw new NumericOverflowException("ERR increment or decrement would overflow");
             }
             return new StringValue(Long.toString(result[0]));
         });
         return result[0];
-    }
-
-    @Override
-    public long decr(String key) {
-        return decrBy(key, 1);
-    }
-
-    @Override
-    public long decrBy(String key, long delta) {
-        return incrBy(key, -delta);
     }
 
     @Override
@@ -228,6 +231,9 @@ public class ConcurrentStorageEngine implements StorageEngine {
     @Override
     public boolean del(String key) {
         Objects.requireNonNull(key, "Key cannot be null");
+        if (isExpired(key)) {
+            return false;
+        }
         expires.remove(key);
         return store.remove(key) != null;
     }
@@ -293,6 +299,17 @@ public class ConcurrentStorageEngine implements StorageEngine {
             }
         }
         return total;
+    }
+
+    @Override
+    public long activeExpiresCount() {
+        long count = 0;
+        for (String key : expires.keySet()) {
+            if (!isExpired(key) && store.containsKey(key)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     // ==========================================
@@ -484,42 +501,32 @@ public class ConcurrentStorageEngine implements StorageEngine {
 
     @Override
     public String lpop(String key) {
-        Objects.requireNonNull(key, "Key cannot be null");
-        if (isExpired(key)) {
-            return null;
-        }
-        RedisValue val = store.get(key);
-        if (val == null) {
-            return null;
-        }
-        if (!(val instanceof ListValue listVal)) {
-            throw new WrongTypeException();
-        }
-        String popped = listVal.lpop();
-        if (listVal.isEmpty()) {
-            del(key);
-        }
-        return popped;
+        return popFromList(key, true);
     }
 
     @Override
     public String rpop(String key) {
+        return popFromList(key, false);
+    }
+
+    private String popFromList(String key, boolean fromLeft) {
         Objects.requireNonNull(key, "Key cannot be null");
         if (isExpired(key)) {
             return null;
         }
-        RedisValue val = store.get(key);
-        if (val == null) {
-            return null;
-        }
-        if (!(val instanceof ListValue listVal)) {
-            throw new WrongTypeException();
-        }
-        String popped = listVal.rpop();
-        if (listVal.isEmpty()) {
-            del(key);
-        }
-        return popped;
+        final String[] popped = new String[1];
+        store.computeIfPresent(key, (k, val) -> {
+            if (!(val instanceof ListValue listVal)) {
+                throw new WrongTypeException();
+            }
+            popped[0] = fromLeft ? listVal.lpop() : listVal.rpop();
+            if (listVal.isEmpty()) {
+                expires.remove(k);
+                return null;
+            }
+            return listVal;
+        });
+        return popped[0];
     }
 
     @Override
@@ -589,17 +596,17 @@ public class ConcurrentStorageEngine implements StorageEngine {
         if (isExpired(key)) {
             return;
         }
-        RedisValue val = store.get(key);
-        if (val == null) {
-            return;
-        }
-        if (!(val instanceof ListValue listVal)) {
-            throw new WrongTypeException();
-        }
-        listVal.trim(start, stop);
-        if (listVal.isEmpty()) {
-            del(key);
-        }
+        store.computeIfPresent(key, (k, val) -> {
+            if (!(val instanceof ListValue listVal)) {
+                throw new WrongTypeException();
+            }
+            listVal.trim(start, stop);
+            if (listVal.isEmpty()) {
+                expires.remove(k);
+                return null;
+            }
+            return listVal;
+        });
     }
 
     // ==========================================
@@ -630,21 +637,23 @@ public class ConcurrentStorageEngine implements StorageEngine {
     @Override
     public long srem(String key, List<String> members) {
         Objects.requireNonNull(key, "Key cannot be null");
+        Objects.requireNonNull(members, "Members cannot be null");
         if (isExpired(key)) {
             return 0;
         }
-        RedisValue val = store.get(key);
-        if (val == null) {
-            return 0;
-        }
-        if (!(val instanceof SetValue setVal)) {
-            throw new WrongTypeException();
-        }
-        int removed = setVal.srem(members);
-        if (setVal.isEmpty()) {
-            del(key);
-        }
-        return removed;
+        final int[] removed = new int[1];
+        store.computeIfPresent(key, (k, val) -> {
+            if (!(val instanceof SetValue setVal)) {
+                throw new WrongTypeException();
+            }
+            removed[0] = setVal.srem(members);
+            if (setVal.isEmpty()) {
+                expires.remove(k);
+                return null;
+            }
+            return setVal;
+        });
+        return removed[0];
     }
 
     @Override
@@ -791,21 +800,23 @@ public class ConcurrentStorageEngine implements StorageEngine {
     @Override
     public long hdel(String key, List<String> fields) {
         Objects.requireNonNull(key, "Key cannot be null");
+        Objects.requireNonNull(fields, "Fields cannot be null");
         if (isExpired(key)) {
             return 0;
         }
-        RedisValue val = store.get(key);
-        if (val == null) {
-            return 0;
-        }
-        if (!(val instanceof HashValue hashVal)) {
-            throw new WrongTypeException();
-        }
-        int removed = hashVal.hdel(fields);
-        if (hashVal.isEmpty()) {
-            del(key);
-        }
-        return removed;
+        final int[] removed = new int[1];
+        store.computeIfPresent(key, (k, val) -> {
+            if (!(val instanceof HashValue hashVal)) {
+                throw new WrongTypeException();
+            }
+            removed[0] = hashVal.hdel(fields);
+            if (hashVal.isEmpty()) {
+                expires.remove(k);
+                return null;
+            }
+            return hashVal;
+        });
+        return removed[0];
     }
 
     @Override
@@ -911,18 +922,53 @@ public class ConcurrentStorageEngine implements StorageEngine {
 
     private Pattern globToRegex(String glob) {
         StringBuilder sb = new StringBuilder("^");
-        for (int i = 0; i < glob.length(); i++) {
+        int i = 0;
+        while (i < glob.length()) {
             char c = glob.charAt(i);
             switch (c) {
                 case '*' -> sb.append(".*");
                 case '?' -> sb.append(".");
-                case '[' -> sb.append("[");
-                case ']' -> sb.append("]");
-                case '\\', '.', '(', ')', '+', '^', '$', '|' -> sb.append("\\").append(c);
+                case '[' -> {
+                    int closeIdx = findClosingBracket(glob, i + 1);
+                    if (closeIdx == -1) {
+                        sb.append("\\[");
+                    } else {
+                        sb.append(glob, i, closeIdx + 1);
+                        i = closeIdx;
+                    }
+                }
+                case '\\' -> {
+                    if (i + 1 < glob.length()) {
+                        char next = glob.charAt(++i);
+                        sb.append(Pattern.quote(String.valueOf(next)));
+                    } else {
+                        sb.append("\\\\");
+                    }
+                }
+                case '.', '(', ')', '+', '^', '$', '|', '{', '}', ']' -> sb.append("\\").append(c);
                 default -> sb.append(c);
             }
+            i++;
         }
         sb.append("$");
-        return Pattern.compile(sb.toString());
+        try {
+            return Pattern.compile(sb.toString());
+        } catch (java.util.regex.PatternSyntaxException e) {
+            return Pattern.compile("^" + Pattern.quote(glob) + "$");
+        }
+    }
+
+    private int findClosingBracket(String glob, int start) {
+        for (int i = start; i < glob.length(); i++) {
+            char c = glob.charAt(i);
+            if (c == '\\' && i + 1 < glob.length()) {
+                i++;
+                continue;
+            }
+            if (c == ']' && i > start) {
+                return i;
+            }
+        }
+        return -1;
     }
 }

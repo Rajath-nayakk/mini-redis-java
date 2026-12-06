@@ -33,6 +33,7 @@ public interface StorageEngine {
     long dbsize();
     void flushDb();
     long approximateMemoryBytes();
+    default long activeExpiresCount() { return 0; }
 
     // TTL & Expiration
     boolean expire(String key, long seconds);

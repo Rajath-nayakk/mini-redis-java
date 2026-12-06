@@ -137,6 +137,9 @@ public class AofManager implements Closeable {
                 case "SET" -> {
                     if (args.size() >= 2) engine.set(args.get(0), args.get(1));
                 }
+                case "GETSET" -> {
+                    if (args.size() >= 2) engine.getSet(args.get(0), args.get(1));
+                }
                 case "SETEX" -> {
                     if (args.size() >= 3) engine.setex(args.get(0), Long.parseLong(args.get(1)), args.get(2));
                 }
@@ -255,7 +258,11 @@ public class AofManager implements Closeable {
                 channel.close();
                 fos.close();
             }
-            Files.move(tempPath, aofPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            try {
+                Files.move(tempPath, aofPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tempPath, aofPath, StandardCopyOption.REPLACE_EXISTING);
+            }
             this.fos = new FileOutputStream(aofPath.toFile(), true);
             this.channel = fos.getChannel();
         } finally {

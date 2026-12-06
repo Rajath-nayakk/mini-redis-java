@@ -217,4 +217,59 @@ class CommandDispatcherTest {
         assertEquals(RespType.ERROR, wrongArgs.getType());
         assertTrue(((RespValue.RespError) wrongArgs).message().contains("wrong number of arguments"));
     }
+
+    @Test
+    void testInfoReportsActiveExpiresAndKeys() {
+        dispatcher.dispatch(cmd("SET", "perm", "1"));
+        dispatcher.dispatch(cmd("SETEX", "temp", "60", "2"));
+
+        RespValue infoResp = dispatcher.dispatch(cmd("INFO"));
+        assertEquals(RespType.BULK_STRING, infoResp.getType());
+        String info = ((RespValue.RespBulkString) infoResp).asUtf8String();
+        assertTrue(info.contains("db0:keys=2,expires=1"), "INFO should report accurate key and expires count: " + info);
+    }
+
+    @Test
+    void testFlushdbValidationAndQuitCommand() {
+        RespValue badFlush = dispatcher.dispatch(cmd("FLUSHDB", "BOGUS"));
+        assertEquals(RespType.ERROR, badFlush.getType());
+
+        RespValue syncFlush = dispatcher.dispatch(cmd("FLUSHDB", "SYNC"));
+        assertEquals("OK", ((RespValue.RespSimpleString) syncFlush).value());
+
+        RespValue quitResp = dispatcher.dispatch(cmd("QUIT"));
+        assertEquals("OK", ((RespValue.RespSimpleString) quitResp).value());
+
+        RespValue badQuit = dispatcher.dispatch(cmd("QUIT", "extra"));
+        assertEquals(RespType.ERROR, badQuit.getType());
+    }
+
+    @Test
+    void testAdditionalStringHashSetAndListCommands() {
+        assertEquals(5L, ((RespValue.RespInteger) dispatcher.dispatch(cmd("APPEND", "s", "hello"))).value());
+        assertEquals(5L, ((RespValue.RespInteger) dispatcher.dispatch(cmd("STRLEN", "s"))).value());
+        assertEquals("hello", ((RespValue.RespBulkString) dispatcher.dispatch(cmd("GETSET", "s", "world"))).asUtf8String());
+        assertEquals("OK", ((RespValue.RespSimpleString) dispatcher.dispatch(cmd("MSET", "m1", "v1", "m2", "v2"))).value());
+        RespValue mget = dispatcher.dispatch(cmd("MGET", "m1", "missing", "m2"));
+        assertEquals(3, ((RespValue.RespArray) mget).elements().size());
+
+        dispatcher.dispatch(cmd("RPUSH", "lst", "a", "b", "c", "d"));
+        assertEquals("b", ((RespValue.RespBulkString) dispatcher.dispatch(cmd("LINDEX", "lst", "1"))).asUtf8String());
+        assertEquals("OK", ((RespValue.RespSimpleString) dispatcher.dispatch(cmd("LSET", "lst", "1", "B"))).value());
+        assertEquals("OK", ((RespValue.RespSimpleString) dispatcher.dispatch(cmd("LTRIM", "lst", "0", "1"))).value());
+        assertEquals("B", ((RespValue.RespBulkString) dispatcher.dispatch(cmd("RPOP", "lst"))).asUtf8String());
+
+        dispatcher.dispatch(cmd("SADD", "sa", "1", "2"));
+        dispatcher.dispatch(cmd("SADD", "sb", "2", "3"));
+        assertEquals(1, ((RespValue.RespArray) dispatcher.dispatch(cmd("SINTER", "sa", "sb"))).elements().size());
+        assertEquals(3, ((RespValue.RespArray) dispatcher.dispatch(cmd("SUNION", "sa", "sb"))).elements().size());
+        assertEquals(1, ((RespValue.RespArray) dispatcher.dispatch(cmd("SDIFF", "sa", "sb"))).elements().size());
+
+        dispatcher.dispatch(cmd("HSET", "hh", "f1", "1", "f2", "2"));
+        assertEquals(2, ((RespValue.RespArray) dispatcher.dispatch(cmd("HMGET", "hh", "f1", "f2"))).elements().size());
+        assertEquals(2, ((RespValue.RespArray) dispatcher.dispatch(cmd("HKEYS", "hh"))).elements().size());
+        assertEquals(2, ((RespValue.RespArray) dispatcher.dispatch(cmd("HVALS", "hh"))).elements().size());
+        assertEquals(4, ((RespValue.RespArray) dispatcher.dispatch(cmd("HGETALL", "hh"))).elements().size());
+        assertEquals(1L, ((RespValue.RespInteger) dispatcher.dispatch(cmd("HDEL", "hh", "f1"))).value());
+    }
 }
