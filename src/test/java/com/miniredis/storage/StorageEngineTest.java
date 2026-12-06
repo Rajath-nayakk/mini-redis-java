@@ -325,4 +325,58 @@ class StorageEngineTest {
         assertThrows(WrongTypeException.class, () -> engine.hset("str", Map.of("k", "v")));
         assertThrows(WrongTypeException.class, () -> engine.llen("str"));
     }
+
+    @Test
+    void testGetSetPreservesTtlOnWrongTypeAndClearsTtlOnSuccess() {
+        engine.lpush("mylist", List.of("a"));
+        assertTrue(engine.expire("mylist", 60));
+
+        assertThrows(WrongTypeException.class, () -> engine.getSet("mylist", "strval"));
+        assertTrue(engine.ttl("mylist") > 0, "TTL must remain intact when GETSET fails with WRONGTYPE");
+        assertEquals(List.of("a"), engine.lrange("mylist", 0, -1));
+
+        engine.setex("mykey", 60, "v1");
+        assertEquals("v1", engine.getSet("mykey", "v2"));
+        assertEquals(-1, engine.ttl("mykey"), "Successful GETSET must clear previous TTL");
+    }
+
+    @Test
+    void testDecrByMinLongOverflowAndExactBoundary() {
+        engine.set("zero", "0");
+        assertThrows(NumericOverflowException.class, () -> engine.decrBy("zero", Long.MIN_VALUE));
+
+        engine.set("minVal", String.valueOf(Long.MIN_VALUE));
+        assertEquals(0L, engine.decrBy("minVal", Long.MIN_VALUE));
+    }
+
+    @Test
+    void testDelExpiredKeyReturnsFalse() {
+        engine.setex("ephemeral", 5, "val");
+        testClock.advanceSeconds(10);
+        assertFalse(engine.del("ephemeral"), "DEL on already-expired key must return false");
+        assertEquals(0, engine.del(List.of("ephemeral")));
+    }
+
+    @Test
+    void testKeysHandlesRegexMetacharactersAndInvalidGlobSafely() {
+        engine.set("user:{100}", "ok");
+        engine.set("user:(200)+", "ok");
+        engine.set("item[1", "ok");
+
+        assertEquals(Set.of("user:{100}"), engine.keys("user:{100}"));
+        assertEquals(Set.of("user:(200)+"), engine.keys("user:(200)+"));
+        assertEquals(Set.of("item[1"), engine.keys("item[1"));
+        assertEquals(Set.of("user:{100}"), engine.keys("user:{*}"));
+    }
+
+    @Test
+    void testActiveExpiresCountTracksNonExpiredExpiringKeys() {
+        engine.set("perm", "1");
+        engine.setex("t1", 10, "a");
+        engine.setex("t2", 20, "b");
+        assertEquals(2, engine.activeExpiresCount());
+
+        testClock.advanceSeconds(12);
+        assertEquals(1, engine.activeExpiresCount());
+    }
 }

@@ -151,8 +151,8 @@ public class RespParser {
         }
 
         int payloadStart = crlfIndex + 2;
-        int requiredBytes = bulkLength + 2; // payload + CRLF
-        if (writePos - payloadStart < requiredBytes) {
+        long requiredBytes = (long) bulkLength + 2L; // payload + CRLF
+        if ((long) (writePos - payloadStart) < requiredBytes) {
             // Incomplete payload, wait for more data without allocating array
             return null;
         }
@@ -164,7 +164,7 @@ public class RespParser {
 
         byte[] payload = new byte[bulkLength];
         System.arraycopy(buffer, payloadStart, payload, 0, bulkLength);
-        readPos = payloadStart + requiredBytes;
+        readPos = payloadStart + (int) requiredBytes;
         return new RespValue.RespBulkString(payload);
     }
 

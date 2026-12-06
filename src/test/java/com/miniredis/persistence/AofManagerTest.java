@@ -118,4 +118,18 @@ class AofManagerTest {
         assertTrue(remainingTtl > 0 && remainingTtl <= 100, "Remaining TTL must be preserved across AOF restart");
         assertEquals(-1, fresh.ttl("permanent_key"), "Permanent key must have no expiration (-1)");
     }
+
+    @Test
+    void testReplayGetSetCommand() throws IOException {
+        aof.logCommand(RespValue.array(List.of(RespValue.bulkString("SET"), RespValue.bulkString("k"), RespValue.bulkString("old"))));
+        aof.logCommand(RespValue.array(List.of(RespValue.bulkString("GETSET"), RespValue.bulkString("k"), RespValue.bulkString("new"))));
+        aof.logCommand(RespValue.array(List.of(RespValue.bulkString("GETSET"), RespValue.bulkString("k2"), RespValue.bulkString("init"))));
+
+        StorageEngine replayEngine = new ConcurrentStorageEngine();
+        int count = aof.replay(replayEngine);
+
+        assertEquals(3, count);
+        assertEquals("new", replayEngine.get("k"));
+        assertEquals("init", replayEngine.get("k2"));
+    }
 }

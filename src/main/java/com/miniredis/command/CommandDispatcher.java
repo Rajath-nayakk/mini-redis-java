@@ -160,6 +160,7 @@ public class CommandDispatcher {
                 case "PING" -> handlePing(args);
                 case "ECHO" -> handleEcho(args);
                 case "INFO" -> handleInfo(args);
+                case "QUIT" -> handleQuit(args);
 
                 // Strings
                 case "SET" -> handleSet(args);
@@ -297,7 +298,11 @@ public class CommandDispatcher {
     }
 
     private RespValue handleInfo(List<String> args) {
+        if (args.size() > 1) {
+            return RespValue.error("ERR wrong number of arguments for 'info' command");
+        }
         long dbsize = engine.dbsize();
+        long expiresCount = engine.activeExpiresCount();
         long mem = engine.approximateMemoryBytes();
         String info = "# Server\r\n" +
                 "miniredis_version:1.0.0\r\n" +
@@ -305,8 +310,15 @@ public class CommandDispatcher {
                 "used_memory:" + mem + "\r\n" +
                 "used_memory_human:" + (mem / 1024) + "K\r\n" +
                 "# Keyspace\r\n" +
-                "db0:keys=" + dbsize + ",expires=0\r\n";
+                "db0:keys=" + dbsize + ",expires=" + expiresCount + "\r\n";
         return RespValue.bulkString(info);
+    }
+
+    private RespValue handleQuit(List<String> args) {
+        if (!args.isEmpty()) {
+            return RespValue.error("ERR wrong number of arguments for 'quit' command");
+        }
+        return RespValue.ok();
     }
 
     private RespValue handleSet(List<String> args) {
@@ -431,6 +443,12 @@ public class CommandDispatcher {
     }
 
     private RespValue handleFlushdb(List<String> args) {
+        if (args.size() > 1) {
+            return RespValue.error("ERR wrong number of arguments for 'flushdb' command");
+        }
+        if (args.size() == 1 && !"SYNC".equalsIgnoreCase(args.get(0)) && !"ASYNC".equalsIgnoreCase(args.get(0))) {
+            return RespValue.error("ERR syntax error");
+        }
         engine.flushDb();
         return RespValue.ok();
     }

@@ -324,4 +324,14 @@ class ServerIntegrationTest {
             assertEquals("update", ((RespValue.RespBulkString) g2).asUtf8String());
         }
     }
+
+    @Test
+    void testQuitClosesConnectionGracefully() throws Exception {
+        try (Socket socket = connect()) {
+            RespValue quitResp = sendAndReceive(socket, "*1\r\n$4\r\nQUIT\r\n");
+            assertNotNull(quitResp);
+            assertEquals("OK", ((RespValue.RespSimpleString) quitResp).value());
+            assertEquals(-1, socket.getInputStream().read(), "Server should close socket after QUIT");
+        }
+    }
 }

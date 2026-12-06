@@ -61,6 +61,10 @@ public class ClientSession implements Runnable {
                         byte[] responseBytes = RespEncoder.encode(response);
                         out.write(responseBytes);
                         out.flush();
+
+                        if (isQuitCommand(request) && !(response instanceof RespValue.RespError)) {
+                            return;
+                        }
                     }
                 } catch (ProtocolException e) {
                     byte[] errBytes = RespEncoder.encode(RespValue.error("ERR Protocol error: " + e.getMessage()));
@@ -77,5 +81,18 @@ public class ClientSession implements Runnable {
             txContext.discard();
             server.onClientDisconnected(socket);
         }
+    }
+
+    private boolean isQuitCommand(RespValue request) {
+        if (request instanceof RespValue.RespArray arr && arr.elements() != null && !arr.elements().isEmpty()) {
+            RespValue first = arr.elements().get(0);
+            if (first instanceof RespValue.RespBulkString bs) {
+                return "QUIT".equalsIgnoreCase(bs.asUtf8String());
+            }
+            if (first instanceof RespValue.RespSimpleString ss) {
+                return "QUIT".equalsIgnoreCase(ss.value());
+            }
+        }
+        return false;
     }
 }
